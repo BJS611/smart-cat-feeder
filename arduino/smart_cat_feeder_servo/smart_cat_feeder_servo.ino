@@ -31,9 +31,10 @@ const uint16_t SERVO_STOP_US = 1500;
 const uint16_t SERVO_RUN_US = 1700;
 
 
-const uint8_t TARGET_REVOLUTIONS = 1;
-const unsigned long REVOLUTION_MS = 4000UL;
-const unsigned long OPEN_MS = TARGET_REVOLUTIONS * REVOLUTION_MS;
+const uint8_t AUGER_TARGET_REVOLUTIONS = 1;
+const uint16_t AUGER_NOMINAL_GRAMS_PER_REVOLUTION = 25;
+const unsigned long AUGER_ESTIMATED_REVOLUTION_MS = 4000UL;
+const unsigned long OPEN_MS = AUGER_TARGET_REVOLUTIONS * AUGER_ESTIMATED_REVOLUTION_MS;
 const unsigned long CLOSE_SETTLE_MS = 750UL;
 const unsigned long COOLDOWN_MS = 60000UL;
 
@@ -191,6 +192,16 @@ void printFeedCount() {
 void printCooldownStatus() {
   Serial.print(F("COOLDOWN "));
   Serial.println(remainingCooldownSeconds(millis()));
+}
+
+void printAugerStatus() {
+  Serial.print(F("AUGER_STATUS TARGET_G="));
+  Serial.print(AUGER_NOMINAL_GRAMS_PER_REVOLUTION * AUGER_TARGET_REVOLUTIONS);
+  Serial.print(F(" REVOLUTIONS="));
+  Serial.print(AUGER_TARGET_REVOLUTIONS);
+  Serial.print(F(" RUN_MS="));
+  Serial.print(OPEN_MS);
+  Serial.println(F(" CALIBRATED=NO"));
 }
 
 char lineBuffer[24];
@@ -377,6 +388,10 @@ void scanI2CBus() {
 }
 
 void handleCommand(const char *command) {
+  if (strcmp(command, "AUGER_STATUS") == 0) {
+    printAugerStatus();
+    return;
+  }
   if (strcmp(command, "FEED_COUNT") == 0) {
     printFeedCount();
     return;
