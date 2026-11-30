@@ -271,7 +271,7 @@ pre{white-space:pre-wrap;background:#1e293b;border-radius:10px;padding:12px}
 small{color:#cbd5e1}
 </style></head><body>
 <h2>YOLO11 · Live Object Detection</h2>
-<p><small>Satu model YOLO11. Arduino/servo hanya aktif bila argumen --arduino-port diberikan. Belum memakai timbangan pakan.</small></p>
+<p><small>Satu model YOLO11. Arduino/servo hanya aktif bila argumen --arduino-port diberikan. Porsi auger berbasis waktu (default 25 g), belum memakai timbangan.</small></p>
 <img src="/stream.mjpg" alt="Webcam live YOLO11">
 <h3>Status</h3><pre id="status">Menghubungkan...</pre>
 <script>
@@ -458,7 +458,9 @@ def main():
     bridge = None
     gate = None
     if args.arduino_port:
-        print("[SAFETY] SERVO TEST: tanpa hopper/makanan; tidak ada kontrol porsi.", flush=True)
+        print("[AUGER] Kucing stabil -> FEED -> Arduino memutar auger DS04-NFC untuk porsi "
+              "PORTION_GRAMS (default 25 g) berbasis waktu; akurasi tergantung kalibrasi, "
+              "tanpa timbangan.", flush=True)
         if args.bench_test:
             print("[WARNING] BENCH TEST ONLY: cooldown pendek %.1f detik, tidak untuk dispenser!" % args.cooldown_seconds, flush=True)
         bridge = ArduinoBridge(args.arduino_port)

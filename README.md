@@ -696,3 +696,27 @@ arduino-cli compile --upload --fqbn arduino:avr:uno \
 Hasil tiap percobaan ditambahkan ke `results/auger_calibration.csv`; ringkasan menampilkan g/putaran, g/detik, CV, dan waktu motor untuk `--target-grams`. Angka 1500/1300/1100 di atas hanya contoh.
 
 Perintah serial sketch kalibrasi: `PING`, `STATUS`, `STOP`, `US <us>`, `SETSTOP <us>`, `SETRUN <us>`, `SETMSREV <ms>`, `RUNMS <ms>`, `SPIN <n>`, `UNJAM <ms>`, `DETACH <0|1>`. Satu kali jalan dibatasi 15 detik. Setelah selesai, upload kembali sketch feeder; sketch feeder **belum** memakai hasil kalibrasi ini.
+
+## Porsi 25 gram saat kucing terdeteksi (DS04-NFC + auger)
+
+Kedua sketch feeder (`smart_cat_feeder_servo` dan `smart_cat_feeder_servo_bench_5s`) sekarang memutar **auger dengan servo DS04-NFC 360°** di D9, bukan lagi membuka-tutup flap MG996R. Alurnya tidak berubah: YOLO11 mendeteksi kucing stabil → `CatGate` mengirim `FEED` → Arduino menjalankan satu porsi. Tombol D2 juga mengeluarkan satu porsi yang sama.
+
+Porsi dihitung dari waktu karena DS04-NFC tidak punya umpan balik putaran:
+
+```
+DISPENSE_MS = PORTION_GRAMS / GRAMS_PER_SECOND × 1000   (maks. MAX_DISPENSE_MS = 15 s)
+```
+
+Konstanta ada di blok **AUGER PORTION CALIBRATION** di bagian atas **kedua** sketch:
+
+| Konstanta | Default | Keterangan |
+| --- | --- | --- |
+| `PORTION_GRAMS` | 25.0 | Target porsi per FEED |
+| `GRAMS_PER_SECOND` | 5.0 (**sementara**) | Isi dari hasil `calibrate_auger.py` |
+| `SERVO_STOP_US` | 1500 (**sementara**) | Titik diam hasil `--find-stop` |
+| `SERVO_RUN_US` | 1300 (**sementara**) | Harus sama dengan `--run-us` saat kalibrasi |
+| `PORTION_CALIBRATED` | false | Ubah ke `true` setelah kalibrasi; selama false, boot mencetak `WARNING PORTION_UNCALIBRATED` |
+
+Dengan nilai sementara, motor berputar 5000 ms per FEED. **Jumlah gram belum benar sampai `GRAMS_PER_SECOND` diisi dari pengukuran.** Setelah kalibrasi: ubah konstanta di kedua sketch, upload ulang, lalu timbang 5 kali FEED untuk validasi.
+
+Servo di-detach saat idle, saat boot, dan pada `EMERGENCY`/`RESET`, sehingga auger tidak merambat ketika diam dan tidak berputar sendiri setelah reset. Saat FEED, Arduino mencetak `DISPENSE grams=25.0 ms=...`; nama status serial (`OPENING` = auger berputar, `CLOSING` = berhenti/settle) tetap sama agar `cat_servo_bridge.py` tidak perlu diubah.

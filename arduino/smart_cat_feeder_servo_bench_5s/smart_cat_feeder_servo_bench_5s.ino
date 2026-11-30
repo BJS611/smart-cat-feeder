@@ -3,13 +3,15 @@
 #include <LiquidCrystal_I2C.h>
 #include <TM1637Display.h>
 
-// BENCH TEST ONLY - Arduino Uno MG996R, cooldown 5 seconds.
-// DO NOT connect to a hopper or use this version to dispense food.
-// Smart Cat Feeder - Arduino Uno R3 (MG996R prototype)
+// BENCH TEST ONLY - Arduino Uno + DS04-NFC auger, cooldown 5 seconds.
+// Short cooldown is for testing; use smart_cat_feeder_servo for real feeding.
+// Smart Cat Feeder - Arduino Uno R3 + DS04-NFC 360 deg continuous servo auger
 // Serial over USB at 115200 baud.
 // Automatic FEED uses USB serial; D2 manual button works even when Pi is offline.
-// One press = one servo cycle, debounced. NO FOOD / BENCH TEST ONLY.
-// Does not dispense controlled portions; bench-test without the hopper attached.
+// One FEED (serial or D2 press) = one portion of PORTION_GRAMS.
+// Portion is TIME-BASED: the DS04-NFC has no position feedback, so the motor
+// runs for PORTION_GRAMS / GRAMS_PER_SECOND seconds. Accuracy depends on the
+// calibration below (see arduino/auger_calibration_ds04nfc + calibrate_auger.py).
 
 const uint8_t SERVO_PIN = 9;
 const uint8_t TM1637_CLK_PIN = 10; // 4-digit cooldown display CLK
@@ -24,10 +26,21 @@ const unsigned long FOOD_PRESENT_CONFIRM_MS = 800UL;
 const uint8_t MANUAL_BUTTON_PIN = 2;       // Momentary NO push button: D2 <-> GND
 const unsigned long BUTTON_DEBOUNCE_MS = 35UL;
 const unsigned long MANUAL_ANTI_REPEAT_MS = 2000UL; // Prevent accidental rapid presses
-const uint8_t CLOSED_ANGLE = 20;     // Adjust before mounting the servo horn
-const uint8_t OPEN_ANGLE = 80;       // Adjust to avoid mechanical stops
-const unsigned long OPEN_MS = 650UL;
-const unsigned long CLOSE_SETTLE_MS = 750UL;
+
+// ===== AUGER PORTION CALIBRATION (DS04-NFC continuous rotation) =====
+// Fill these from the calibration sketch results, then set
+// PORTION_CALIBRATED = true. Values below are PLACEHOLDERS, not measured.
+const uint16_t SERVO_STOP_US = 1500;      // PLACEHOLDER: neutral pulse (auger still)
+const uint16_t SERVO_RUN_US = 1300;       // PLACEHOLDER: speed/direction used in calibration
+const float GRAMS_PER_SECOND = 5.0f;      // PLACEHOLDER: measured g/s at SERVO_RUN_US
+const bool PORTION_CALIBRATED = false;    // Set true after measuring GRAMS_PER_SECOND
+const float PORTION_GRAMS = 25.0f;        // Target portion per accepted FEED
+const unsigned long MAX_DISPENSE_MS = 15000UL; // Hard cap for one portion (anti-jam)
+const unsigned long DISPENSE_MS_RAW =
+    (unsigned long)(PORTION_GRAMS / GRAMS_PER_SECOND * 1000.0f + 0.5f);
+const unsigned long DISPENSE_MS =
+    DISPENSE_MS_RAW > MAX_DISPENSE_MS ? MAX_DISPENSE_MS : DISPENSE_MS_RAW;
+const unsigned long CLOSE_SETTLE_MS = 750UL; // Stop + let pellets finish falling
 const unsigned long COOLDOWN_MS = 5000UL; // BENCH TEST ONLY: 5 s between FEEDs
 
 Servo feederServo;
@@ -109,11 +122,27 @@ void initOptionalLCD() {
 }
 
 
+// Serial protocol names kept for compatibility with cat_servo_bridge.py:
+// OPENING = auger dispensing, CLOSING = auger stopped, settling.
 enum ServoState : uint8_t {
   IDLE,
   OPENING,
   CLOSING
 };
+
+void augerRun() {
+  if (!feederServo.attached()) feederServo.attach(SERVO_PIN);
+  feederServo.writeMicroseconds(SERVO_RUN_US);
+}
+
+// Detaching stops the PWM pulses, which stops a continuous servo even if
+// SERVO_STOP_US is slightly off; the neutral write is only a fallback.
+void augerStop() {
+  if (feederServo.attached()) {
+    feederServo.writeMicroseconds(SERVO_STOP_US);
+    feederServo.detach();
+  }
+}
 
 ServoState servoState = IDLE;
 unsigned long stageStartedAt = 0;
@@ -219,7 +248,11 @@ void startServoCycle(bool manual) {
   } else {
     showScreen(SCREEN_FEEDING);
   }
-  feederServo.write(OPEN_ANGLE);
+  augerRun();
+  Serial.print(F("DISPENSE grams="));
+  Serial.print(PORTION_GRAMS, 1);
+  Serial.print(F(" ms="));
+  Serial.println(DISPENSE_MS);
   digitalWrite(LED_BUILTIN, HIGH);
   updateStatusLEDs();
   updateCooldownDisplay(); // Show 00:05 or 01:00 immediately on FEED start
@@ -310,7 +343,7 @@ void handleCommand(const char *command) {
   if (strcmp(command, "EMERGENCY") == 0) {
     // LCD emergency test only; physical button to be added later.
     emergencyActive = true;
-    feederServo.write(CLOSED_ANGLE);
+    augerStop();
     servoState = IDLE;
     manualCycle = false;
     digitalWrite(LED_BUILTIN, LOW);
@@ -322,7 +355,7 @@ void handleCommand(const char *command) {
 
   if (strcmp(command, "RESET") == 0) {
     emergencyActive = false;
-    feederServo.write(CLOSED_ANGLE);
+    augerStop();
     servoState = IDLE;
     manualCycle = false;
     digitalWrite(LED_BUILTIN, LOW);
@@ -386,8 +419,8 @@ void updateServo() {
   const unsigned long now = millis();
 
   if (servoState == OPENING &&
-      (unsigned long)(now - stageStartedAt) >= OPEN_MS) {
-    feederServo.write(CLOSED_ANGLE);
+      (unsigned long)(now - stageStartedAt) >= DISPENSE_MS) {
+    augerStop();
     servoState = CLOSING;
     stageStartedAt = now;
     Serial.println(F("STATE CLOSING"));
@@ -421,14 +454,22 @@ void setup() {
   stableButton = lastButtonRaw;
   lastButtonChangeAt = millis();
 
-  // Set closed target before attach to reduce unwanted movement at boot.
-  feederServo.write(CLOSED_ANGLE);
-  feederServo.attach(SERVO_PIN);
+  // Continuous servo stays DETACHED at boot so a reset never spins the auger.
   Serial.begin(115200);
   initOptionalLCD();
   showScreen(SCREEN_IDLE);
   Serial.println(F("READY SMART_CAT_FEEDER_V1"));
-  Serial.println(F("BENCH MODE: COOLDOWN 5 SECONDS; NO FOOD / NO WEIGHT CONTROL"));
+  Serial.println(F("BENCH MODE: COOLDOWN 5 SECONDS"));
+  Serial.print(F("PORTION grams="));
+  Serial.print(PORTION_GRAMS, 1);
+  Serial.print(F(" dispense_ms="));
+  Serial.println(DISPENSE_MS);
+  if (!PORTION_CALIBRATED) {
+    Serial.println(F("WARNING PORTION_UNCALIBRATED: grams are an estimate"));
+  }
+  if (DISPENSE_MS_RAW > MAX_DISPENSE_MS) {
+    Serial.println(F("WARNING DISPENSE_MS capped by MAX_DISPENSE_MS"));
+  }
 }
 
 void loop() {
