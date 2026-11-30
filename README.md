@@ -668,3 +668,55 @@ Program di Raspberry Pi tetap memuat **satu model `models/yolo11.pt`**, tanpa us
 - Perhatikan persyaratan lisensi Ultralytics untuk distribusi dan penggunaan komersial: https://www.ultralytics.com/license.
 
 Revisi single-model sudah diunggah, namun uji live camera pada perangkat nyata tetap perlu dilakukan.
+
+## Kalibrasi auger DS04-NFC 360° (gram per putaran / per detik)
+
+Sketch `arduino/auger_calibration_ds04nfc` **hanya untuk kalibrasi**, bukan feeder: tanpa YOLO, tanpa cooldown, tanpa perintah FEED. Wiring sama: sinyal D9, daya servo eksternal 5–6V dengan GND bersama, tombol D2 ke GND = **STOP seketika**. Saat boot servo tidak di-attach, jadi auger tidak berputar sendiri setelah reset.
+
+DS04-NFC tidak punya umpan balik posisi. "1 putaran" adalah waktu putar hasil ukur (`MS_PER_REV`), sehingga kalibrasi berlaku untuk **satu tegangan dan satu kecepatan (`SETRUN`) yang sama** dengan pemakaian nyata.
+
+```bash
+arduino-cli compile --upload --fqbn arduino:avr:uno \
+  --port /dev/ttyUSB0 arduino/auger_calibration_ds04nfc
+
+# 1. Cari titik diam (jawab y/n apakah auger bergerak)
+.venv/bin/python calibrate_auger.py --port /dev/ttyUSB0 --find-stop
+
+# 2. Ukur waktu 10 putaran secara manual (tandai poros), ms_per_rev = total/10.
+#    Bisa memakai RUNMS lewat Serial Monitor: SETSTOP 1500, SETRUN 1300, RUNMS 10000.
+
+# 3. Percobaan bertimbang, hopper penuh, 1 putaran x 10
+.venv/bin/python calibrate_auger.py --port /dev/ttyUSB0 \
+  --stop-us 1500 --run-us 1300 --ms-per-rev 1100 \
+  --revs 1 --trials 10 --hopper-level penuh --target-grams 20
+
+# 4. Ulangi dengan --revs 5 --trials 5, lalu dengan --hopper-level 25%
+```
+
+Hasil tiap percobaan ditambahkan ke `results/auger_calibration.csv`; ringkasan menampilkan g/putaran, g/detik, CV, dan waktu motor untuk `--target-grams`. Angka 1500/1300/1100 di atas hanya contoh.
+
+Perintah serial sketch kalibrasi: `PING`, `STATUS`, `STOP`, `US <us>`, `SETSTOP <us>`, `SETRUN <us>`, `SETMSREV <ms>`, `RUNMS <ms>`, `SPIN <n>`, `UNJAM <ms>`, `DETACH <0|1>`. Satu kali jalan dibatasi 15 detik. Setelah selesai, upload kembali sketch feeder; sketch feeder **belum** memakai hasil kalibrasi ini.
+
+## Porsi 25 gram saat kucing terdeteksi (DS04-NFC + auger)
+
+Kedua sketch feeder (`smart_cat_feeder_servo` dan `smart_cat_feeder_servo_bench_5s`) sekarang memutar **auger dengan servo DS04-NFC 360°** di D9, bukan lagi membuka-tutup flap MG996R. Alurnya tidak berubah: YOLO11 mendeteksi kucing stabil → `CatGate` mengirim `FEED` → Arduino menjalankan satu porsi. Tombol D2 juga mengeluarkan satu porsi yang sama.
+
+Porsi dihitung dari waktu karena DS04-NFC tidak punya umpan balik putaran:
+
+```
+DISPENSE_MS = PORTION_GRAMS / GRAMS_PER_SECOND × 1000   (maks. MAX_DISPENSE_MS = 15 s)
+```
+
+Konstanta ada di blok **AUGER PORTION CALIBRATION** di bagian atas **kedua** sketch:
+
+| Konstanta | Default | Keterangan |
+| --- | --- | --- |
+| `PORTION_GRAMS` | 25.0 | Target porsi per FEED |
+| `GRAMS_PER_SECOND` | 5.0 (**sementara**) | Isi dari hasil `calibrate_auger.py` |
+| `SERVO_STOP_US` | 1500 (**sementara**) | Titik diam hasil `--find-stop` |
+| `SERVO_RUN_US` | 1300 (**sementara**) | Harus sama dengan `--run-us` saat kalibrasi |
+| `PORTION_CALIBRATED` | false | Ubah ke `true` setelah kalibrasi; selama false, boot mencetak `WARNING PORTION_UNCALIBRATED` |
+
+Dengan nilai sementara, motor berputar 5000 ms per FEED. **Jumlah gram belum benar sampai `GRAMS_PER_SECOND` diisi dari pengukuran.** Setelah kalibrasi: ubah konstanta di kedua sketch, upload ulang, lalu timbang 5 kali FEED untuk validasi.
+
+Servo di-detach saat idle, saat boot, dan pada `EMERGENCY`/`RESET`, sehingga auger tidak merambat ketika diam dan tidak berputar sendiri setelah reset. Saat FEED, Arduino mencetak `DISPENSE grams=25.0 ms=...`; nama status serial (`OPENING` = auger berputar, `CLOSING` = berhenti/settle) tetap sama agar `cat_servo_bridge.py` tidak perlu diubah.
