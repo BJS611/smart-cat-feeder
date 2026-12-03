@@ -21,9 +21,8 @@ class ArduinoBridge:
             timeout=0.15,
             write_timeout=1.0,
         )
-        # Opening the CH340 serial port can reset an Arduino Uno.
-        # The I2C LCD setup may delay startup, so a single early PING can
-        # be lost. Retry only the harmless PING command until board is ready.
+
+
         time.sleep(1.0)
         last_reply = None
         handshake_deadline = time.monotonic() + 12.0
@@ -97,7 +96,8 @@ class ArduinoBridge:
         """
         self._write("FEED\n")
         reply = self._wait_for(
-            ("ACK FEED", "ERR BUSY", "ERR COOLDOWN", "ERR EMERGENCY", "ERR UNKNOWN_COMMAND"),
+            ("ACK FEED", "ERR BUSY", "ERR COOLDOWN", "ERR EMERGENCY",
+             "ERR HOPPER_LOW", "ERR BOWL_FULL", "ERR BOWL_UNKNOWN", "ERR UNKNOWN_COMMAND"),
             timeout=2.0,
         )
         return reply == "ACK FEED", reply
@@ -138,6 +138,17 @@ class ArduinoBridge:
                     "Firmware Arduino lama belum mendukung FOOD_STATUS. Upload sketch terbaru."
                 )
         raise RuntimeError("Arduino tidak membalas FOOD_STATUS; cek firmware/port.")
+
+    def hopper_status(self, timeout=2.0):
+        self._write("HOPPER_STATUS\n")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = self.serial.readline().decode("ascii", errors="replace").strip()
+            if line.startswith("HOPPER_STATUS "):
+                return line
+            if line:
+                print("[ARDUINO]", line, flush=True)
+        raise RuntimeError("Arduino tidak membalas HOPPER_STATUS.")
 
     def scan_i2c(self, timeout=8.0):
         """Scan Arduino Uno I2C bus (A4/A5). Does not actuate the servo."""
@@ -211,7 +222,7 @@ class CatGate:
             and self.hit_streak >= self.stable_hits
             and now - self.last_attempt >= self.cooldown_seconds
         ):
-            # Disarm before contacting the Arduino so failures cannot cause a burst.
+
             self.armed = False
             self.last_attempt = now
             accepted, response = self.bridge.feed_once()

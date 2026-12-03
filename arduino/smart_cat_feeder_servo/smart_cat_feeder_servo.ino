@@ -2,37 +2,46 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <TM1637Display.h>
+#include <EEPROM.h>
 
-// Smart Cat Feeder - Arduino Uno R3 (MG996R prototype)
-// Serial over USB at 115200 baud.
-// Automatic FEED uses USB serial; D2 manual button works even when Pi is offline.
-// One press = one servo cycle, debounced. NO FOOD / BENCH TEST ONLY.
-// Does not dispense controlled portions; bench-test without the hopper attached.
 
 const uint8_t SERVO_PIN = 9;
-const uint8_t TM1637_CLK_PIN = 10; // 4-digit cooldown display CLK
-const uint8_t TM1637_DIO_PIN = 11; // 4-digit cooldown display DIO
-const uint8_t LED_GREEN_PIN = 4;    // Green: Idle (normal, not moving)
-const uint8_t LED_YELLOW_PIN = 5;   // Yellow: Feeding or manual Emergency
-const uint8_t IR_SENSOR_PIN = 6;    // IR obstacle module digital OUT / DO
-const uint8_t LED_RED_PIN = 7;      // Red: food below minimum level / not yet verified
-const uint8_t IR_FOOD_PRESENT_LEVEL = LOW; // Common FC-51: LOW when pellets are in front
+const uint8_t TM1637_CLK_PIN = 10;
+const uint8_t TM1637_DIO_PIN = 11;
+const uint8_t LED_GREEN_PIN = 4;
+const uint8_t LED_YELLOW_PIN = 5;
+const uint8_t IR_SENSOR_PIN = 6;
+const uint8_t HOPPER_TRIG_PIN = 3;
+const uint8_t HOPPER_ECHO_PIN = 8;
+const uint16_t HOPPER_FULL_MM = 50;
+const uint16_t HOPPER_EMPTY_MM = 138;
+const uint8_t HOPPER_MIN_PERCENT = 10;
+const unsigned long HOPPER_SAMPLE_MS = 500UL;
+const unsigned long HOPPER_ECHO_TIMEOUT_US = 12000UL;
+const uint8_t LED_RED_PIN = 7;
+const uint8_t IR_FOOD_PRESENT_LEVEL = LOW;
 const unsigned long FOOD_EMPTY_CONFIRM_MS = 3000UL;
 const unsigned long FOOD_PRESENT_CONFIRM_MS = 800UL;
-const uint8_t MANUAL_BUTTON_PIN = 2;       // Momentary NO push button: D2 <-> GND
+const uint8_t MANUAL_BUTTON_PIN = 2;
 const unsigned long BUTTON_DEBOUNCE_MS = 35UL;
-const unsigned long MANUAL_ANTI_REPEAT_MS = 2000UL; // Prevent accidental rapid presses
-const uint8_t CLOSED_ANGLE = 20;     // Adjust before mounting the servo horn
-const uint8_t OPEN_ANGLE = 80;       // Adjust to avoid mechanical stops
-const unsigned long OPEN_MS = 650UL;
+const unsigned long MANUAL_ANTI_REPEAT_MS = 2000UL;
+
+
+const uint16_t SERVO_STOP_US = 1500;
+const uint16_t SERVO_RUN_US = 1700;
+
+
+const uint8_t AUGER_TARGET_REVOLUTIONS = 6;
+const uint16_t AUGER_NOMINAL_TARGET_GRAMS = 25;
+const unsigned long AUGER_ESTIMATED_REVOLUTION_MS = 4000UL;
+const unsigned long OPEN_MS = AUGER_TARGET_REVOLUTIONS * AUGER_ESTIMATED_REVOLUTION_MS;
 const unsigned long CLOSE_SETTLE_MS = 750UL;
-const unsigned long COOLDOWN_MS = 60000UL; // Hard minimum between accepted FEEDs
+const unsigned long COOLDOWN_MS = 60000UL;
 
 Servo feederServo;
-TM1637Display cooldownDisplay(TM1637_CLK_PIN, TM1637_DIO_PIN);
+TM1637Display feedCountDisplay(TM1637_CLK_PIN, TM1637_DIO_PIN);
 
-// Keep both LCD addresses ready, but don't talk to the LCD when absent.
-// Broken/borrowed LCD should be physically disconnected for now.
+
 LiquidCrystal_I2C lcd27(0x27, 16, 2);
 LiquidCrystal_I2C lcd3f(0x3F, 16, 2);
 LiquidCrystal_I2C *lcd = nullptr;
@@ -41,8 +50,7 @@ enum ScreenState : uint8_t { SCREEN_IDLE, SCREEN_FEEDING, SCREEN_EMERGENCY };
 ScreenState screenState = SCREEN_IDLE;
 bool lcdReady = false;
 
-// Serial "EMERGENCY" means a latched software STOP that blocks FEED.
-// The D2 pushbutton means MANUAL EMERGENCY FEED (not a safety E-stop).
+
 bool emergencyActive = false;
 
 bool lastButtonRaw = HIGH;
@@ -52,33 +60,49 @@ unsigned long lastManualAt = 0;
 bool manualHasRun = false;
 bool manualCycle = false;
 
-// Unconfirmed startup state is a warning. Never assume food exists until
-// sensor reading stays stable for FOOD_PRESENT_CONFIRM_MS.
+
 bool foodLevelKnown = false;
 bool foodPresent = false;
 bool foodRawPresent = false;
 unsigned long foodRawChangedAt = 0;
+bool hopperKnown = false;
+uint8_t hopperPercent = 0;
+uint16_t hopperDistanceMm = 0;
+uint8_t hopperMisses = 0;
+unsigned long lastHopperSampleAt = 0;
+
 
 void showScreen(ScreenState next) {
-  if (lcd == nullptr) {
-    screenState = next;
-    return;
-  }
-  if (lcdReady && screenState == next) return;
+  const bool changed = screenState != next;
+  screenState = next;
+  if (lcd == nullptr || (lcdReady && !changed)) return;
 
   lcd->setCursor(0, 0);
-  lcd->print(F("SMART CAT FEEDER")); // 16 characters
+  lcd->print(F("                "));
+  lcd->setCursor(0, 0);
+  if (!hopperKnown) {
+    lcd->print(F("Stok: Cek Sensor"));
+  } else {
+    lcd->print(F("Stok: "));
+    lcd->print(hopperPercent);
+    lcd->print('%');
+    if (hopperPercent <= HOPPER_MIN_PERCENT) lcd->print(F(" LOW"));
+  }
+
   lcd->setCursor(0, 1);
   lcd->print(F("                "));
   lcd->setCursor(0, 1);
-  if (next == SCREEN_FEEDING) {
-    lcd->print(F("Feeding"));
-  } else if (next == SCREEN_EMERGENCY) {
+  if (next == SCREEN_EMERGENCY) {
     lcd->print(F("Emergency"));
+  } else if (next == SCREEN_FEEDING) {
+    lcd->print(F("Feeding"));
+  } else if (!foodLevelKnown) {
+    lcd->print(F("Mangkuk: Cek"));
+  } else if (foodPresent) {
+    lcd->print(F("Mangkuk: Ada"));
   } else {
-    lcd->print(F("Idle"));
+    lcd->print(F("Mangkuk: Kosong"));
   }
-  screenState = next;
   lcdReady = true;
 }
 
@@ -117,27 +141,52 @@ ServoState servoState = IDLE;
 unsigned long stageStartedAt = 0;
 unsigned long lastFeedAt = 0;
 bool hasFed = false;
-unsigned long lastShownCooldownSeconds = 0xFFFFFFFFUL;
+const uint32_t FEED_COUNT_MAGIC = 0x43465431UL;
+
+struct StoredFeedCount {
+  uint32_t magic;
+  uint32_t count;
+  uint32_t invertedCount;
+};
+
+uint32_t feedCount = 0;
 
 unsigned long remainingCooldownSeconds(unsigned long now) {
   if (!hasFed) return 0;
   const unsigned long elapsed = (unsigned long)(now - lastFeedAt);
   if (elapsed >= COOLDOWN_MS) return 0;
   const unsigned long remainingMs = COOLDOWN_MS - elapsed;
-  return (remainingMs + 999UL) / 1000UL; // Round up: 5 -> 4 ... -> 0
+  return (remainingMs + 999UL) / 1000UL;
 }
 
-// Non-blocking MM:SS display updates, only when a second changes.
-// Tracks Arduino's *automatic* cooldown, starting with each accepted servo cycle.
-// The D2 manual button can still override automatic cooldown.
-void updateCooldownDisplay() {
-  const unsigned long secondsLeft = remainingCooldownSeconds(millis());
-  if (secondsLeft == lastShownCooldownSeconds) return;
-  lastShownCooldownSeconds = secondsLeft;
-  const unsigned int minutes = secondsLeft / 60UL;
-  const unsigned int seconds = secondsLeft % 60UL;
-  const int mmss = (int)(minutes * 100U + seconds);
-  cooldownDisplay.showNumberDecEx(mmss, 0b01000000, true, 4, 0);
+
+void updateFeedCountDisplay() {
+  feedCountDisplay.showNumberDec(feedCount % 10000UL, false, 4, 0);
+}
+
+void loadFeedCount() {
+  StoredFeedCount stored;
+  EEPROM.get(0, stored);
+  if (stored.magic == FEED_COUNT_MAGIC && stored.invertedCount == ~stored.count) {
+    feedCount = stored.count;
+  } else {
+    feedCount = 0;
+  }
+  updateFeedCountDisplay();
+}
+
+void recordCompletedFeed() {
+  if (feedCount != 0xFFFFFFFFUL) feedCount++;
+  StoredFeedCount stored = {FEED_COUNT_MAGIC, feedCount, ~feedCount};
+  EEPROM.put(0, stored);
+  updateFeedCountDisplay();
+  Serial.print(F("FEED_COUNT "));
+  Serial.println(feedCount);
+}
+
+void printFeedCount() {
+  Serial.print(F("FEED_COUNT "));
+  Serial.println(feedCount);
 }
 
 void printCooldownStatus() {
@@ -145,23 +194,83 @@ void printCooldownStatus() {
   Serial.println(remainingCooldownSeconds(millis()));
 }
 
+void printAugerStatus() {
+  Serial.print(F("AUGER_STATUS TARGET_G="));
+  Serial.print(AUGER_NOMINAL_TARGET_GRAMS);
+  Serial.print(F(" REVOLUTIONS="));
+  Serial.print(AUGER_TARGET_REVOLUTIONS);
+  Serial.print(F(" RUN_MS="));
+  Serial.print(OPEN_MS);
+  Serial.println(F(" CALIBRATED=NO"));
+}
+
 char lineBuffer[24];
 uint8_t lineLength = 0;
 
-// LED priority: yellow = servo movement or software emergency lock;
-// red = low/unknown food; green = confirmed food present and idle.
-// Red can remain ON together with yellow if the hopper is empty.
+
 void updateStatusLEDs() {
   const bool active = (servoState != IDLE) || emergencyActive;
-  const bool lowOrUnknown = !foodLevelKnown || !foodPresent;
+  const bool lowOrUnknown = !hopperKnown || hopperPercent <= HOPPER_MIN_PERCENT;
   digitalWrite(LED_GREEN_PIN, (!active && !lowOrUnknown) ? HIGH : LOW);
   digitalWrite(LED_YELLOW_PIN, active ? HIGH : LOW);
   digitalWrite(LED_RED_PIN, lowOrUnknown ? HIGH : LOW);
 }
 
-// Poll the IR module non-blockingly, ignoring brief gaps between pellets.
-// Digital modules usually output LOW when they detect a nearby object.
-// Sensor is only a LOW-LEVEL INDICATOR, not an accurate measure of food mass.
+
+void updateHopperSensor() {
+  const unsigned long now = millis();
+  if ((unsigned long)(now - lastHopperSampleAt) < HOPPER_SAMPLE_MS) return;
+  lastHopperSampleAt = now;
+  digitalWrite(HOPPER_TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(HOPPER_TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(HOPPER_TRIG_PIN, LOW);
+  const unsigned long echoUs = pulseIn(HOPPER_ECHO_PIN, HIGH, HOPPER_ECHO_TIMEOUT_US);
+  const unsigned long distanceMm = echoUs * 343UL / 2000UL;
+  if (echoUs == 0 || distanceMm < 20 || distanceMm > 2000) {
+    if (hopperMisses < 3) hopperMisses++;
+    if (hopperMisses >= 3 && hopperKnown) {
+      hopperKnown = false;
+      updateStatusLEDs();
+      lcdReady = false;
+      showScreen(screenState);
+      Serial.println(F("HOPPER SENSOR_ERROR"));
+    }
+    return;
+  }
+  hopperMisses = 0;
+  long percent = ((long)HOPPER_EMPTY_MM - (long)distanceMm) * 100L /
+                 ((long)HOPPER_EMPTY_MM - (long)HOPPER_FULL_MM);
+  percent = constrain(percent, 0L, 100L);
+  const uint8_t measured = (uint8_t)percent;
+  const bool changed = !hopperKnown || measured != hopperPercent;
+  hopperKnown = true;
+  hopperPercent = measured;
+  hopperDistanceMm = (uint16_t)distanceMm;
+  if (changed) {
+    updateStatusLEDs();
+    lcdReady = false;
+    showScreen(screenState);
+  }
+}
+
+void printHopperStatus() {
+  Serial.print(F("HOPPER_STATUS STATE="));
+  Serial.print(hopperKnown ? F("OK") : F("UNKNOWN"));
+  Serial.print(F(" PERCENT="));
+  if (hopperKnown) Serial.print(hopperPercent);
+  else Serial.print(F("NA"));
+  Serial.print(F(" DIST_CM="));
+  if (hopperKnown) {
+    Serial.print(hopperDistanceMm / 10);
+    Serial.print('.');
+    Serial.println(hopperDistanceMm % 10);
+  } else {
+    Serial.println(F("NA"));
+  }
+}
+
 void updateFoodSensor() {
   const unsigned long now = millis();
   const bool observedFood = digitalRead(IR_SENSOR_PIN) == IR_FOOD_PRESENT_LEVEL;
@@ -179,6 +288,8 @@ void updateFoodSensor() {
   foodPresent = observedFood;
   foodLevelKnown = true;
   updateStatusLEDs();
+  lcdReady = false;
+  showScreen(screenState);
   if (foodPresent) {
     Serial.println(F("FOOD PRESENT"));
   } else {
@@ -199,14 +310,14 @@ void printFoodStatus() {
   }
 }
 
-// Shared servo state machine, preserving existing FEED serial protocol.
+
 void startServoCycle(bool manual) {
   const unsigned long now = millis();
   stageStartedAt = now;
   servoState = OPENING;
   manualCycle = manual;
-  // A manual cycle must also start the automatic cooldown.
-  // Without this, YOLO could instantly trigger another feed after button release.
+
+
   lastFeedAt = now;
   hasFed = true;
   if (manual) {
@@ -217,10 +328,9 @@ void startServoCycle(bool manual) {
   } else {
     showScreen(SCREEN_FEEDING);
   }
-  feederServo.write(OPEN_ANGLE);
+  feederServo.writeMicroseconds(SERVO_RUN_US);
   digitalWrite(LED_BUILTIN, HIGH);
   updateStatusLEDs();
-  updateCooldownDisplay(); // Show 00:05 or 01:00 immediately on FEED start
 }
 
 void updateManualButton() {
@@ -236,7 +346,7 @@ void updateManualButton() {
       (unsigned long)(now - lastButtonChangeAt) >= BUTTON_DEBOUNCE_MS) {
     stableButton = raw;
 
-    // HIGH->LOW stable edge: one cycle per fresh button press.
+
     if (stableButton == LOW) {
       if (emergencyActive) {
         Serial.println(F("MANUAL_IGNORED EMERGENCY_LOCK"));
@@ -246,7 +356,7 @@ void updateManualButton() {
                  (unsigned long)(now - lastManualAt) < MANUAL_ANTI_REPEAT_MS) {
         Serial.println(F("MANUAL_IGNORED ANTI_REPEAT"));
       } else {
-        startServoCycle(true); // Bypasses YOLO and automatic cooldown
+        startServoCycle(true);
       }
     }
   }
@@ -265,7 +375,7 @@ void printStatus() {
 }
 
 void scanI2CBus() {
-  // Diagnostic only. This does not move the servo or change the LCD state.
+
   uint8_t found = 0;
   Serial.println(F("I2C_SCAN_START"));
   for (uint8_t address = 1; address <= 126; address++) {
@@ -283,12 +393,24 @@ void scanI2CBus() {
 }
 
 void handleCommand(const char *command) {
+  if (strcmp(command, "AUGER_STATUS") == 0) {
+    printAugerStatus();
+    return;
+  }
+  if (strcmp(command, "FEED_COUNT") == 0) {
+    printFeedCount();
+    return;
+  }
   if (strcmp(command, "COOLDOWN_STATUS") == 0) {
     printCooldownStatus();
     return;
   }
-  if (strcmp(command, "FOOD_STATUS") == 0) {
+  if (strcmp(command, "FOOD_STATUS") == 0 || strcmp(command, "BOWL_STATUS") == 0) {
     printFoodStatus();
+    return;
+  }
+  if (strcmp(command, "HOPPER_STATUS") == 0) {
+    printHopperStatus();
     return;
   }
   if (strcmp(command, "I2C_SCAN") == 0) {
@@ -306,9 +428,9 @@ void handleCommand(const char *command) {
   }
 
   if (strcmp(command, "EMERGENCY") == 0) {
-    // LCD emergency test only; physical button to be added later.
+
     emergencyActive = true;
-    feederServo.write(CLOSED_ANGLE);
+    feederServo.writeMicroseconds(SERVO_STOP_US);
     servoState = IDLE;
     manualCycle = false;
     digitalWrite(LED_BUILTIN, LOW);
@@ -320,7 +442,7 @@ void handleCommand(const char *command) {
 
   if (strcmp(command, "RESET") == 0) {
     emergencyActive = false;
-    feederServo.write(CLOSED_ANGLE);
+    feederServo.writeMicroseconds(SERVO_STOP_US);
     servoState = IDLE;
     manualCycle = false;
     digitalWrite(LED_BUILTIN, LOW);
@@ -346,7 +468,19 @@ void handleCommand(const char *command) {
       return;
     }
 
-    // Keep original automatic FEED cooldown, independent of manual presses.
+
+    if (!hopperKnown || hopperPercent <= HOPPER_MIN_PERCENT) {
+      Serial.println(F("ERR HOPPER_LOW"));
+      return;
+    }
+    if (!foodLevelKnown) {
+      Serial.println(F("ERR BOWL_UNKNOWN"));
+      return;
+    }
+    if (foodPresent) {
+      Serial.println(F("ERR BOWL_FULL"));
+      return;
+    }
     startServoCycle(false);
     Serial.println(F("ACK FEED"));
     return;
@@ -385,7 +519,7 @@ void updateServo() {
 
   if (servoState == OPENING &&
       (unsigned long)(now - stageStartedAt) >= OPEN_MS) {
-    feederServo.write(CLOSED_ANGLE);
+    feederServo.writeMicroseconds(SERVO_STOP_US);
     servoState = CLOSING;
     stageStartedAt = now;
     Serial.println(F("STATE CLOSING"));
@@ -398,6 +532,7 @@ void updateServo() {
     manualCycle = false;
     showScreen(emergencyActive ? SCREEN_EMERGENCY : SCREEN_IDLE);
     updateStatusLEDs();
+    recordCompletedFeed();
     Serial.println(F("DONE"));
   }
 }
@@ -408,19 +543,22 @@ void setup() {
   pinMode(LED_GREEN_PIN, OUTPUT);
   pinMode(LED_YELLOW_PIN, OUTPUT);
   pinMode(LED_RED_PIN, OUTPUT);
-  cooldownDisplay.setBrightness(4, true); // 0..7; 4 limits LED current
-  updateCooldownDisplay(); // On boot: 00:00 (ready)
-  pinMode(IR_SENSOR_PIN, INPUT_PULLUP); // Typical LM393 open-collector OUT
+  feedCountDisplay.setBrightness(4, true);
+  loadFeedCount();
+  pinMode(HOPPER_TRIG_PIN, OUTPUT);
+  digitalWrite(HOPPER_TRIG_PIN, LOW);
+  pinMode(HOPPER_ECHO_PIN, INPUT);
+  pinMode(IR_SENSOR_PIN, INPUT_PULLUP);
   foodRawPresent = digitalRead(IR_SENSOR_PIN) == IR_FOOD_PRESENT_LEVEL;
   foodRawChangedAt = millis();
-  updateStatusLEDs(); // Red until food is verified, then green when idle.
+  updateStatusLEDs();
   pinMode(MANUAL_BUTTON_PIN, INPUT_PULLUP);
   lastButtonRaw = digitalRead(MANUAL_BUTTON_PIN);
   stableButton = lastButtonRaw;
   lastButtonChangeAt = millis();
 
-  // Set closed target before attach to reduce unwanted movement at boot.
-  feederServo.write(CLOSED_ANGLE);
+
+  feederServo.writeMicroseconds(SERVO_STOP_US);
   feederServo.attach(SERVO_PIN);
   Serial.begin(115200);
   initOptionalLCD();
@@ -430,9 +568,9 @@ void setup() {
 }
 
 void loop() {
+  updateHopperSensor();
   updateFoodSensor();
   updateManualButton();
   readSerialCommands();
   updateServo();
-  updateCooldownDisplay();
 }
