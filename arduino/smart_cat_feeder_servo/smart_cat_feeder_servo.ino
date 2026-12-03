@@ -13,8 +13,8 @@ const uint8_t LED_YELLOW_PIN = 5;
 const uint8_t IR_SENSOR_PIN = 6;
 const uint8_t HOPPER_TRIG_PIN = 3;
 const uint8_t HOPPER_ECHO_PIN = 8;
-const uint16_t HOPPER_FULL_CM = 5;
-const uint16_t HOPPER_EMPTY_CM = 25;
+const uint16_t HOPPER_FULL_MM = 50;
+const uint16_t HOPPER_EMPTY_MM = 138;
 const uint8_t HOPPER_MIN_PERCENT = 10;
 const unsigned long HOPPER_SAMPLE_MS = 500UL;
 const unsigned long HOPPER_ECHO_TIMEOUT_US = 12000UL;
@@ -67,7 +67,7 @@ bool foodRawPresent = false;
 unsigned long foodRawChangedAt = 0;
 bool hopperKnown = false;
 uint8_t hopperPercent = 0;
-uint16_t hopperDistanceCm = 0;
+uint16_t hopperDistanceMm = 0;
 uint8_t hopperMisses = 0;
 unsigned long lastHopperSampleAt = 0;
 
@@ -227,8 +227,8 @@ void updateHopperSensor() {
   delayMicroseconds(10);
   digitalWrite(HOPPER_TRIG_PIN, LOW);
   const unsigned long echoUs = pulseIn(HOPPER_ECHO_PIN, HIGH, HOPPER_ECHO_TIMEOUT_US);
-  const unsigned long distanceCm = echoUs * 343UL / 20000UL;
-  if (echoUs == 0 || distanceCm < 2 || distanceCm > 200) {
+  const unsigned long distanceMm = echoUs * 343UL / 2000UL;
+  if (echoUs == 0 || distanceMm < 20 || distanceMm > 2000) {
     if (hopperMisses < 3) hopperMisses++;
     if (hopperMisses >= 3 && hopperKnown) {
       hopperKnown = false;
@@ -240,14 +240,14 @@ void updateHopperSensor() {
     return;
   }
   hopperMisses = 0;
-  long percent = ((long)HOPPER_EMPTY_CM - (long)distanceCm) * 100L /
-                 ((long)HOPPER_EMPTY_CM - (long)HOPPER_FULL_CM);
+  long percent = ((long)HOPPER_EMPTY_MM - (long)distanceMm) * 100L /
+                 ((long)HOPPER_EMPTY_MM - (long)HOPPER_FULL_MM);
   percent = constrain(percent, 0L, 100L);
   const uint8_t measured = (uint8_t)percent;
   const bool changed = !hopperKnown || measured != hopperPercent;
   hopperKnown = true;
   hopperPercent = measured;
-  hopperDistanceCm = (uint16_t)distanceCm;
+  hopperDistanceMm = (uint16_t)distanceMm;
   if (changed) {
     updateStatusLEDs();
     lcdReady = false;
@@ -262,8 +262,13 @@ void printHopperStatus() {
   if (hopperKnown) Serial.print(hopperPercent);
   else Serial.print(F("NA"));
   Serial.print(F(" DIST_CM="));
-  if (hopperKnown) Serial.println(hopperDistanceCm);
-  else Serial.println(F("NA"));
+  if (hopperKnown) {
+    Serial.print(hopperDistanceMm / 10);
+    Serial.print('.');
+    Serial.println(hopperDistanceMm % 10);
+  } else {
+    Serial.println(F("NA"));
+  }
 }
 
 void updateFoodSensor() {
