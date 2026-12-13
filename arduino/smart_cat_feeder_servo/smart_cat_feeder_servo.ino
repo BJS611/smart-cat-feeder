@@ -8,8 +8,8 @@
 const uint8_t SERVO_PIN = 9;
 const uint8_t TM1637_CLK_PIN = 10;
 const uint8_t TM1637_DIO_PIN = 11;
-const uint8_t LED_GREEN_PIN = 4;
-const uint8_t LED_YELLOW_PIN = 5;
+const uint8_t LED_WHITE_PIN = 4;
+const uint8_t LED_BLUE_PIN = 5;
 const uint8_t IR_SENSOR_PIN = 6;
 const uint8_t HOPPER_TRIG_PIN = 3;
 const uint8_t HOPPER_ECHO_PIN = 8;
@@ -211,8 +211,8 @@ uint8_t lineLength = 0;
 void updateStatusLEDs() {
   const bool active = (servoState != IDLE) || emergencyActive;
   const bool lowOrUnknown = !hopperKnown || hopperPercent <= HOPPER_MIN_PERCENT;
-  digitalWrite(LED_GREEN_PIN, (!active && !lowOrUnknown) ? HIGH : LOW);
-  digitalWrite(LED_YELLOW_PIN, active ? HIGH : LOW);
+  digitalWrite(LED_WHITE_PIN, (!active && !lowOrUnknown) ? HIGH : LOW);
+  digitalWrite(LED_BLUE_PIN, active ? HIGH : LOW);
   digitalWrite(LED_RED_PIN, lowOrUnknown ? HIGH : LOW);
 }
 
@@ -540,8 +540,8 @@ void updateServo() {
 void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
-  pinMode(LED_GREEN_PIN, OUTPUT);
-  pinMode(LED_YELLOW_PIN, OUTPUT);
+  pinMode(LED_WHITE_PIN, OUTPUT);
+  pinMode(LED_BLUE_PIN, OUTPUT);
   pinMode(LED_RED_PIN, OUTPUT);
   feedCountDisplay.setBrightness(4, true);
   loadFeedCount();
